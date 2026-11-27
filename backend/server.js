@@ -75,7 +75,10 @@ app.get("/", (req, res) => {
 });
 
 app.get("/api/health", (req, res) => {
-  res.status(200).json({ ok: true, db: mongoose.connection.readyState });
+  const isDatabaseConnected = mongoose.connection.readyState === 1;
+  res
+    .status(isDatabaseConnected ? 200 : 503)
+    .json({ ok: isDatabaseConnected, db: mongoose.connection.readyState });
 });
 
 // Error Handler
@@ -89,7 +92,7 @@ app.use((err, req, res, next) => {
 // Important for Vercel serverless:
 if (require.main === module) {
   const PORT = process.env.PORT || 5000;
-  // Listen on 0.0.0.0 for AWS/Docker compatibility
+  // Listen on all interfaces so the service is reachable outside localhost.
   app.listen(PORT, "0.0.0.0", () => {
     console.log(
       `Server running in ${process.env.NODE_ENV} mode on port ${PORT}`,

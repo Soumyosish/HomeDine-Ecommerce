@@ -1,0 +1,451 @@
+---
+- name: Deploy HomeDine and configure Nagios
+  hosts: homedine
+  become: true
+
+  vars_prompt:
+    - name: mongo_uri
+      prompt: MongoDB connection URI
+      private: true
+    - name: jwt_secret
+      prompt: JWT signing secret
+      private: true
+    - name: nagios_web_password
+      prompt: Nagios web password for nagiosadmin
+      private: true
+    - name: nagios_admin_cidr
+      prompt: Nagios admin public IP CIDR (use the same value as terraform.tfvars admin_cidr)
+      private: false
+    - name: email_user
+      prompt: SMTP email address for contact/newsletter features (optional, press Enter to skip)
+      private: false
+      default: ""
+    - name: email_pass
+      prompt: SMTP app password (optional, press Enter to skip)
+      private: true
+      default: ""
+    - name: contact_receiver
+      prompt: Contact form receiver email (optional, defaults to SMTP email)
+      private: false
+      default: ""
+
+  vars:
+    app_repository: https://github.com/Soumyosish/HomeDine-Ecommerce.git
+    app_root: /opt/homedine
+    frontend_port: 4173
+    backend_port: 5000
+
+  tasks:
+    - name: Wait for the new server to accept SSH connections
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Install system packages needed by the app and Nagios
+      ansible.builtin.apt:
+        name:
+          - acl
+          - apache2
+          - apache2-utils
+          - ca-certificates
+          - git
+          - gnupg
+          - nagios4
+          - nagios4-cgi
+          - monitoring-plugins-basic
+          - monitoring-plugins-contrib
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+      tags:
+        - nagios
+
+    - name: Create APT keyring directory
+      ansible.builtin.file:
+        path: /etc/apt/keyrings
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Add NodeSource signing key
+      ansible.builtin.get_url:
+        url: https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key
+        dest: /etc/apt/keyrings/nodesource.asc
+        owner: root
+        group: root
+        mode: "0644"
+
+    - name: Add Node.js 22 APT repository
+      ansible.builtin.apt_repository:
+        repo: "deb [signed-by=/etc/apt/keyrings/nodesource.asc] https://deb.nodesource.com/node_22.x nodistro main"
+        filename: nodesource
+        state: present
+        update_cache: true
+
+    - name: Install Node.js
+      ansible.builtin.apt:
+        name: nodejs
+        state: present
+
+    - name: Create the application service account
+      ansible.builtin.user:
+        name: homedine
+        system: true
+        home: "{{ app_root }}"
+        create_home: true
+        shell: /usr/sbin/nologin
+
+    - name: Create application directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: homedine
+        group: homedine
+        mode: "0755"
+      loop:
+        - "{{ app_root }}"
+        - /etc/homedine
+
+    - name: Check out the HomeDine project
+      become_user: homedine
+      ansible.builtin.git:
+        repo: "{{ app_repository }}"
+        dest: "{{ app_root }}/source"
+        update: true
+        force: true
+      notify:
+        - Restart HomeDine backend
+        - Restart HomeDine frontend
+
+    - name: Install backend dependencies
+      become_user: homedine
+      ansible.builtin.command:
+        argv:
+          - npm
+          - ci
+          - --omit=dev
+      args:
+        chdir: "{{ app_root }}/source/backend"
+
+    - name: Install frontend dependencies
+      become_user: homedine
+      ansible.builtin.command:
+        argv:
+          - npm
+          - ci
+      args:
+        chdir: "{{ app_root }}/source/frontend"
+
+    - name: Build the frontend with the deployed API address
+      become_user: homedine
+      ansible.builtin.command:
+        argv:
+          - npm
+          - run
+          - build
+      args:
+        chdir: "{{ app_root }}/source/frontend"
+      environment:
+        VITE_API_URL: "http://{{ ansible_host }}:{{ backend_port }}/api"
+      notify: Restart HomeDine frontend
+
+    - name: Configure backend environment
+      ansible.builtin.copy:
+        dest: /etc/homedine/backend.env
+        owner: root
+        group: homedine
+        mode: "0640"
+        content: |
+          PORT={{ backend_port }}
+          MONGO_URI={{ mongo_uri }}
+          JWT_SECRET={{ jwt_secret }}
+          JWT_EXPIRES_IN=7d
+          NODE_ENV=production
+          FRONTEND_URL=http://{{ ansible_host }}:{{ frontend_port }}
+          EMAIL_SERVICE=gmail
+          EMAIL_USER={{ email_user }}
+          EMAIL_PASS={{ email_pass }}
+          CONTACT_RECEIVER={{ contact_receiver }}
+      no_log: true
+      notify: Restart HomeDine backend
+
+    - name: Install backend systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/homedine-backend.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=HomeDine Node.js API
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=homedine
+          Group=homedine
+          WorkingDirectory={{ app_root }}/source/backend
+          EnvironmentFile=/etc/homedine/backend.env
+          ExecStart=/usr/bin/node server.js
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart HomeDine backend
+
+    - name: Install frontend systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/homedine-frontend.service
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=HomeDine Vite preview server
+          After=network.target
+
+          [Service]
+          Type=simple
+          User=homedine
+          Group=homedine
+          WorkingDirectory={{ app_root }}/source/frontend
+          Environment=HOST=0.0.0.0
+          ExecStart=/usr/bin/npm run preview -- --host 0.0.0.0 --port {{ frontend_port }} --strictPort
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart HomeDine frontend
+
+    - name: Configure Nagios host and service checks
+      ansible.builtin.copy:
+        dest: /etc/nagios4/conf.d/homedine.cfg
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          define command {
+              command_name            check_homedine_http
+              command_line            /usr/lib/nagios/plugins/check_http -I $HOSTADDRESS$ -H $HOSTADDRESS$ $ARG1$
+          }
+
+          define command {
+              command_name            check_homedine_memory
+              command_line            /usr/lib/nagios/plugins/check_memory -w $ARG1$% -c $ARG2$%
+          }
+
+          define host {
+              use                     linux-server
+              host_name               homedine-server
+              alias                   HomeDine demo server
+              address                 127.0.0.1
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     HomeDine API
+              check_command           check_homedine_http!-p {{ backend_port }} -u /api/health -e 200
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     HomeDine frontend
+              check_command           check_homedine_http!-p {{ frontend_port }} -e 200
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     Disk Usage
+              check_command           check_local_disk!20%!10%!/
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     RAM Usage
+              check_command           check_homedine_memory!80!90
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     CPU Load
+              check_command           check_local_load!2.0,1.5,1.0!4.0,3.0,2.0
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     Ping
+              check_command           check_ping!100.0,20%!500.0,60%
+          }
+
+          define service {
+              use                     generic-service
+              host_name               homedine-server
+              service_description     SSH
+              check_command           check_ssh
+          }
+      notify: Restart Nagios
+      tags:
+        - nagios
+
+    - name: Disable duplicate default localhost checks
+      ansible.builtin.lineinfile:
+        path: /etc/nagios4/nagios.cfg
+        regexp: '^cfg_file=/etc/nagios4/objects/localhost\.cfg$'
+        state: absent
+      notify: Restart Nagios
+      tags:
+        - nagios
+
+    - name: Enable Nagios CGI authentication for authorized commands
+      ansible.builtin.lineinfile:
+        path: /etc/nagios4/cgi.cfg
+        regexp: '^use_authentication='
+        line: use_authentication=1
+      notify: Restart Apache
+      tags:
+        - nagios
+
+    - name: Set Nagios web password
+      ansible.builtin.command:
+        argv:
+          - htpasswd
+          - -i
+          - -c
+          - /etc/nagios4/htpasswd.users
+          - nagiosadmin
+        stdin: "{{ nagios_web_password }}"
+      no_log: true
+      notify: Restart Apache
+
+    - name: Enable the Nagios Apache configuration
+      ansible.builtin.command:
+        argv:
+          - a2enconf
+          - nagios4-cgi
+      register: nagios_apache_config
+      changed_when: "'already enabled' not in nagios_apache_config.stdout"
+      notify: Restart Apache
+
+    - name: Enable Apache CGI support for Nagios
+      ansible.builtin.command:
+        argv:
+          - a2enmod
+          - cgi
+      register: apache_cgi_module
+      changed_when: "'already enabled' not in apache_cgi_module.stdout"
+      notify: Restart Apache
+
+    - name: Restrict Nagios to the admin IP and require its web password
+      ansible.builtin.copy:
+        dest: /etc/apache2/conf-available/nagios4-cgi.conf
+        owner: root
+        group: root
+        mode: "0644"
+        content: |
+          ScriptAlias /cgi-bin/nagios4 /usr/lib/cgi-bin/nagios4
+          ScriptAlias /nagios4/cgi-bin /usr/lib/cgi-bin/nagios4
+
+          Alias /nagios4/stylesheets /etc/nagios4/stylesheets
+          Alias /nagios4 /usr/share/nagios4/htdocs
+
+          <DirectoryMatch (/usr/share/nagios4/htdocs|/usr/lib/cgi-bin/nagios4|/etc/nagios4/stylesheets)>
+              Options FollowSymLinks
+              DirectoryIndex index.php index.html
+              AllowOverride AuthConfig
+              AuthType Basic
+              AuthName "HomeDine Nagios"
+              AuthUserFile /etc/nagios4/htpasswd.users
+              <RequireAll>
+                  Require ip {{ nagios_admin_cidr }}
+                  Require valid-user
+              </RequireAll>
+          </DirectoryMatch>
+
+          <Directory /usr/share/nagios4/htdocs>
+              Options +ExecCGI
+          </Directory>
+      notify: Restart Apache
+
+    - name: Set Nagios password file permissions
+      ansible.builtin.file:
+        path: /etc/nagios4/htpasswd.users
+        owner: root
+        group: www-data
+        mode: "0640"
+
+    - name: Validate Apache configuration
+      ansible.builtin.command:
+        argv:
+          - apachectl
+          - configtest
+      changed_when: false
+      tags:
+        - nagios
+
+    - name: Validate Nagios configuration
+      ansible.builtin.command:
+        argv:
+          - /usr/sbin/nagios4
+          - -v
+          - /etc/nagios4/nagios.cfg
+      changed_when: false
+      tags:
+        - nagios
+
+    - name: Enable and start application and monitoring services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+        daemon_reload: true
+      loop:
+        - homedine-backend
+        - homedine-frontend
+        - nagios4
+        - apache2
+
+    - name: Show deployed service addresses
+      ansible.builtin.debug:
+        msg:
+          - "Frontend: http://{{ ansible_host }}:{{ frontend_port }}"
+          - "API health: http://{{ ansible_host }}:{{ backend_port }}/api/health"
+          - "Nagios: http://{{ ansible_host }}/nagios4"
+
+  handlers:
+    - name: Restart HomeDine backend
+      ansible.builtin.systemd:
+        name: homedine-backend
+        enabled: true
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart HomeDine frontend
+      ansible.builtin.systemd:
+        name: homedine-frontend
+        enabled: true
+        state: restarted
+        daemon_reload: true
+
+    - name: Restart Nagios
+      ansible.builtin.systemd:
+        name: nagios4
+        enabled: true
+        state: restarted
+      tags:
+        - nagios
+
+    - name: Restart Apache
+      ansible.builtin.systemd:
+        name: apache2
+        enabled: true
+        state: restarted
+      tags:
+        - nagios

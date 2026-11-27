@@ -6,8 +6,7 @@ const getBaseURL = () => {
     return import.meta.env.VITE_API_URL;
   }
 
-  // Fallback for Docker environment or CloudFront Proxy
-  // If we are NOT on localhost, we use /api to let CloudFront handle the proxy
+  // A deployed build should set VITE_API_URL explicitly.
   if (window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
     return "/api";
   }

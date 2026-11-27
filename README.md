@@ -1,71 +1,229 @@
-# HomeDine-Ecommerce 🍽️
+# HomeDine E-commerce
 
-A modern, full-stack E-commerce platform for home dining and kitchenware. This project features a React frontend, a Node.js/Express backend, and a fully automated CI/CD pipeline deployed on AWS.
+A full-stack online store for home dining and kitchenware. The project includes a React storefront, a Node.js/Express API, MongoDB persistence, and an AWS deployment managed with Terraform and Ansible. Nagios monitors the deployed application and server.
 
-## 🚀 Live Demo
-- **Frontend:** [https://d3czzaqnpsjlx6.cloudfront.net](https://d3czzaqnpsjlx6.cloudfront.net)
-- **API Status:** [http://54.236.34.160:5000](http://54.236.34.160:5000)
+## Features
 
----
+- Browse products and product categories, and view product details.
+- Register, sign in, manage a profile, and reset a password.
+- Add products to a persistent shopping cart and place orders.
+- Use the contact and newsletter features.
+- Run the storefront and API locally, or deploy them with Nagios to an Ubuntu EC2 instance.
 
-## ✨ Features
-- **Responsive Design:** Polished UI using React and Vanilla CSS.
-- **Product Management:** Dynamic product grids and detailed views.
-- **Cart System:** Persistent shopping cart functionality.
-- **User Authentication:** Secure login and registration with JWT.
-- **Automated CI/CD:** Zero-downtime deployments via Jenkins and Docker.
-- **Cloud Infrastructure:** Hosted on AWS (S3, CloudFront, EC2).
+## Technology
 
----
+| Area | Technologies |
+| --- | --- |
+| Frontend | React, Vite, React Router, Axios, Tailwind CSS |
+| Backend | Node.js, Express, Mongoose, JWT |
+| Database | MongoDB  |
+| Infrastructure | AWS, Terraform, Ansible |
+| Monitoring | Nagios |
 
-## 🛠️ Tech Stack
-- **Frontend:** React, Vite, Axios, Lucide React.
-- **Backend:** Node.js, Express, MongoDB (Mongoose).
-- **DevOps:** Docker, Docker Compose, Jenkins, GitHub Actions.
-- **Cloud:** AWS S3 (Hosting), AWS CloudFront (CDN), AWS EC2 (API).
-
----
-
-## 🏗️ Local Development
+## Run locally
 
 ### Prerequisites
-- Docker & Docker Compose installed.
 
-### Setup
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/Soumyosish/HomeDine-Ecommerce.git
-   cd HomeDine-Ecommerce
-   ```
-2. Run the entire stack:
-   ```bash
-   docker-compose up --build
-   ```
-3. Access the application:
-   - Frontend: `http://localhost:5173`
-   - Backend API: `http://localhost:5000`
+- Node.js 22 or later and npm.
+- A MongoDB database and connection URI.
+- Git.
 
----
+Clone the repository:
 
-## 🔄 CI/CD Pipeline
+```bash
+git clone https://github.com/Soumyosish/HomeDine-Ecommerce.git
+cd HomeDine-Ecommerce
+```
 
-Our deployment process is fully automated:
+### Start the backend
 
-1. **GitHub Actions (CI):** Every push to `master` triggers a build check and linting to ensure code quality.
-2. **Jenkins (CD):** Once CI passes, our Jenkins server (on EC2) performs:
-   - **Frontend:** Builds the React app and syncs to **AWS S3**, followed by a **CloudFront** invalidation.
-   - **Backend:** Builds a fresh **Docker** image, stops the old container, and restarts the API with updated code.
+In a terminal, install the backend dependencies and create its environment file:
 
----
+```bash
+cd backend
+npm ci
+cp .env.example .env
+```
 
-## ⚙️ Environment Variables
-For the backend to run, ensure a `.env` file exists in the deployment directory with:
-- `PORT`: 5000
-- `MONGO_URI`: Your MongoDB connection string.
-- `JWT_SECRET`: Your security token.
-- `FRONTEND_URL`: Your CloudFront URL.
+Edit `backend/.env` and set at least `MONGO_URI` to your MongoDB connection URI and `JWT_SECRET` to a strong, private signing secret. Keep `PORT=5000` and `FRONTEND_URL=http://localhost:5173` for the default local setup.
 
----
+Password resets and email notifications also need valid mail credentials. The backend mailer reads `EMAIL_SERVICE` (defaults to Gmail), `EMAIL_USER`, and `EMAIL_PASS`; `EMAIL_FROM` is optional.
 
-## 📄 License
-This project is licensed under the ISC License.
+Start the API:
+
+```bash
+npm run dev
+```
+
+The API is available at `http://localhost:5000`. Check its database connection at `http://localhost:5000/api/health`.
+
+### Start the frontend
+
+In a second terminal, install the frontend dependencies and create its environment file:
+
+```bash
+cd frontend
+npm ci
+cp .env.example .env
+npm run dev
+```
+
+Open `http://localhost:5173`. The provided `VITE_API_URL` points to the local API at `http://localhost:5000/api`.
+
+### Frontend checks
+
+Run these commands from the `frontend` directory:
+
+```bash
+npm run lint
+npm run build
+```
+
+## Deploy to AWS
+
+The deployment provisions one Ubuntu 22.04 EC2 instance in a public subnet. Ansible installs Node.js, deploys the frontend and backend as systemd services, and configures Nagios and Apache on that instance. MongoDB remains an external service.
+
+> **Deployment:**  The frontend (port `4173`) and API (port `5000`) are publicly reachable over HTTP. SSH and the Nagios web interface are restricted to the administrator CIDR. This setup is intended for demonstration and is not a production hosting configuration.
+
+### Prerequisites
+
+- An AWS account with permissions to create EC2, VPC, subnet, internet gateway, route table, security group, and key pair resources.
+- AWS credentials configured for the account and region you intend to use.
+- AWS CLI (used below to verify the configured AWS identity).
+- Terraform, Git, and Ansible installed in a Linux environment. On Windows, use WSL2 with an Ubuntu distribution; Ansible is not supported as a native Windows control machine.
+- A MongoDB URI reachable from the EC2 instance.
+
+### 1. Clone the repository and prepare an SSH key
+
+Run the deployment commands from Ubuntu/WSL. For a repository on the Windows `D:` drive, the WSL path will look like:
+
+```bash
+cd "/mnt/d/apna college notes/HomeDine-Ecommerce"
+```
+
+Create a key pair if you do not already have one for this deployment:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/homedine
+chmod 600 ~/.ssh/homedine
+```
+
+Terraform uses the public key at `~/.ssh/homedine.pub`; Ansible uses the private key at `~/.ssh/homedine`. Keep the private key secure and never commit it.
+
+Configure AWS credentials using your preferred AWS credential method. You can verify that the AWS CLI is using the intended account with:
+
+```bash
+aws sts get-caller-identity
+```
+
+### 2. Configure and create the infrastructure
+
+```bash
+cd infra/terraform
+cp terraform.tfvars.example terraform.tfvars
+```
+
+Edit `terraform.tfvars`. Set `admin_cidr` to your current public IPv4 address in CIDR form, usually with `/32`, for example:
+
+```hcl
+admin_cidr = "YOUR_PUBLIC_IP/32"
+```
+
+Replace `YOUR_PUBLIC_IP` with your actual public IPv4 address. Do **not** use the documentation-only address `203.0.113.10`. This CIDR controls SSH and Nagios access. The SSH public-key path defaults to `~/.ssh/homedine.pub`; set `ssh_public_key_path` if your key is elsewhere.
+
+Initialize Terraform, review the proposed resources, and create them:
+
+```bash
+terraform init
+terraform fmt -check
+terraform validate
+terraform plan
+terraform apply
+```
+
+Confirm the apply when prompted, then retrieve the instance address:
+
+```bash
+terraform output -raw public_ip
+```
+
+Keep the Terraform state and `terraform.tfvars` private. Terraform state is required to manage or destroy the resources later.
+
+### 3. Configure Ansible and deploy the application
+
+From `infra/terraform`, move to the Ansible directory and create the local inventory:
+
+```bash
+cd ../../ansible
+cp inventory.ini.example inventory.ini
+```
+
+Edit `inventory.ini`:
+
+- Replace `EC2_PUBLIC_IP` with the `public_ip` returned by Terraform.
+- Set `ansible_ssh_private_key_file` to the path of your private key (`~/.ssh/homedine` by default).
+
+Run the playbook:
+
+```bash
+ansible-playbook -i inventory.ini deploy.yml
+```
+
+The playbook fetches the repository configured in `ansible/deploy.yml`. Push the code you want to deploy to that repository first, or update `app_repository` in the playbook to your own repository.
+
+Ansible prompts for the MongoDB URI, JWT signing secret, Nagios web password, and Nagios administrator CIDR. Enter the same CIDR used for `admin_cidr` in `terraform.tfvars`. SMTP settings and the contact-form recipient are optional. Secret prompts do not display the characters as you type.
+
+### 4. Open the deployed services
+
+Use the EC2 public IP in these addresses:
+
+| Service | Address |
+| --- | --- |
+| Storefront | `http://54.242.200.122:4173/` |
+| API health | `http://54.242.200.122:5000/api/health` |
+| Nagios | `http://54.242.200.122/nagios4/` |
+
+Sign in to Nagios as `nagiosadmin` with the password supplied to Ansible. Nagios access is limited to the configured administrator CIDR and requires the web password.
+
+## Monitoring
+
+Nagios monitors the EC2 instance under the host name `homedine-server`. Its configured service checks are:
+
+- HomeDine API
+- HomeDine frontend
+- CPU load
+- Disk usage
+- RAM usage
+- Ping
+- SSH
+
+The API health check expects a successful response from `/api/health`; the endpoint also reports whether MongoDB is connected. To request an immediate check, open the relevant service in Nagios and use its **Re-schedule the next check** action. If you change Nagios configuration in the playbook, apply the configuration by running Ansible again.
+
+## Update or remove the deployment
+
+To deploy the latest code from the repository configured in `ansible/deploy.yml`, update that repository first, then run the Ansible playbook again from `ansible/`:
+
+```bash
+ansible-playbook -i inventory.ini deploy.yml
+```
+
+The playbook prompts for its deployment settings again and rebuilds/restarts the application services as needed.
+
+To remove the AWS resources and stop EC2 compute charges, use the same Terraform directory and state used to create them:
+
+```bash
+cd infra/terraform
+terraform destroy
+```
+
+Review the plan and confirm the destruction when prompted. This removes the resources managed by this Terraform configuration.
+
+## Security notes
+
+- Never commit `.env` files, AWS credentials, SSH private keys, `terraform.tfvars`, Terraform state, or `ansible/inventory.ini`.
+- Use strong, unique values for `JWT_SECRET` and the Nagios password.
+- The demo uses plain HTTP and exposes the storefront and API to the internet. Use HTTPS, restrict network access, and adopt a production-grade hosting and secrets-management setup before serving real users.
+
+## License
+
+ISC

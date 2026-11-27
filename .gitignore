@@ -1,2 +1,13 @@
 homedine-key.pem
 notes.txt
+
+# Terraform state and local variables
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+
+# Local Ansible inventory
+ansible/inventory.ini
+ansible/*.retry
