@@ -13,9 +13,6 @@
     - name: nagios_web_password
       prompt: Nagios web password for nagiosadmin
       private: true
-    - name: nagios_admin_cidr
-      prompt: Nagios admin public IP CIDR (use the same value as terraform.tfvars admin_cidr)
-      private: false
     - name: email_user
       prompt: SMTP email address for contact/newsletter features (optional, press Enter to skip)
       private: false
@@ -343,7 +340,7 @@
       changed_when: "'already enabled' not in apache_cgi_module.stdout"
       notify: Restart Apache
 
-    - name: Restrict Nagios to the admin IP and require its web password
+    - name: Require a password for Nagios web access
       ansible.builtin.copy:
         dest: /etc/apache2/conf-available/nagios4-cgi.conf
         owner: root
@@ -363,10 +360,7 @@
               AuthType Basic
               AuthName "HomeDine Nagios"
               AuthUserFile /etc/nagios4/htpasswd.users
-              <RequireAll>
-                  Require ip {{ nagios_admin_cidr }}
-                  Require valid-user
-              </RequireAll>
+              Require valid-user
           </DirectoryMatch>
 
           <Directory /usr/share/nagios4/htdocs>

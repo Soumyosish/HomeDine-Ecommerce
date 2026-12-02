@@ -81,7 +81,7 @@ npm run build
 
 ## Deploy to AWS
 
-The deployment provisions one Ubuntu 22.04 EC2 instance in a public subnet. Ansible installs Node.js, deploys the frontend and backend as systemd services, and configures Nagios and Apache on that instance. MongoDB remains an external service.
+The deployment provisions one Ubuntu 24.04 EC2 instance in a public subnet and associates an Elastic IP with it. Ansible installs Node.js, deploys the frontend and backend as systemd services, and configures Nagios and Apache on that instance. MongoDB remains an external service. Terraform ignores changes to the latest-AMI lookup after the instance is created, so a newer Ubuntu image will not unexpectedly replace the running server.
 
 > **Deployment:**  The frontend (port `4173`) and API (port `5000`) are publicly reachable over HTTP. SSH and the Nagios web interface are restricted to the administrator CIDR. This setup is intended for demonstration and is not a production hosting configuration.
 
@@ -129,7 +129,7 @@ Edit `terraform.tfvars`. Set `admin_cidr` to your current public IPv4 address in
 admin_cidr = "YOUR_PUBLIC_IP/32"
 ```
 
-Replace `YOUR_PUBLIC_IP` with your actual public IPv4 address. Do **not** use the documentation-only address `203.0.113.10`. This CIDR controls SSH and Nagios access. The SSH public-key path defaults to `~/.ssh/homedine.pub`; set `ssh_public_key_path` if your key is elsewhere.
+Replace `YOUR_PUBLIC_IP` with your actual public IPv4 address. Do **not** use the documentation-only address `203.0.113.10`. This CIDR controls SSH and Nagios access through the AWS security group. If your ISP/VPN public IP changes, update this value and apply Terraform; the security-group rules update in place, while the EC2 Elastic IP and application URLs remain unchanged. Nagios still requires its web password. You do not need to rerun Ansible just because this CIDR changes. The SSH public-key path defaults to `~/.ssh/homedine.pub`; set `ssh_public_key_path` if your key is elsewhere.
 
 Initialize Terraform, review the proposed resources, and create them:
 
@@ -171,19 +171,44 @@ ansible-playbook -i inventory.ini deploy.yml
 
 The playbook fetches the repository configured in `ansible/deploy.yml`. Push the code you want to deploy to that repository first, or update `app_repository` in the playbook to your own repository.
 
-Ansible prompts for the MongoDB URI, JWT signing secret, Nagios web password, and Nagios administrator CIDR. Enter the same CIDR used for `admin_cidr` in `terraform.tfvars`. SMTP settings and the contact-form recipient are optional. Secret prompts do not display the characters as you type.
+Ansible prompts for the MongoDB URI, JWT signing secret, and Nagios web password. SMTP settings and the contact-form recipient are optional. Secret prompts do not display the characters as you type. The Nagios/SSH administrator CIDR is managed separately by Terraform.
 
 ### 4. Open the deployed services
 
-Use the EC2 public IP in these addresses:
+Terraform outputs the stable Elastic IP and service URLs:
 
-| Service | Address |
-| --- | --- |
-| Storefront | `http://54.242.200.122:4173/` |
-| API health | `http://54.242.200.122:5000/api/health` |
-| Nagios | `http://54.242.200.122/nagios4/` |
+```bash
+terraform output -raw public_ip
+terraform output -raw frontend_url
+terraform output -raw api_health_url
+terraform output -raw nagios_url
+```
 
-Sign in to Nagios as `nagiosadmin` with the password supplied to Ansible. Nagios access is limited to the configured administrator CIDR and requires the web password.
+Use the `public_ip` output in `ansible/inventory.ini`. The Elastic IP is also used by the frontend, API health, and Nagios URL outputs.
+
+Sign in to Nagios as `nagiosadmin` with the password supplied to Ansible. The AWS security group limits Nagios access to the configured administrator CIDR, and Apache requires the web password.
+
+#### Verify the deployment
+
+Run these checks from the Ansible directory after the playbook completes:
+
+```bash
+cd ../../ansible
+ansible -i inventory.ini homedine -m ansible.builtin.ping
+ansible -i inventory.ini homedine -b -m ansible.builtin.command -a "systemctl is-active homedine-backend"
+ansible -i inventory.ini homedine -b -m ansible.builtin.command -a "systemctl is-active homedine-frontend"
+ansible -i inventory.ini homedine -b -m ansible.builtin.command -a "systemctl is-active nagios4"
+ansible -i inventory.ini homedine -b -m ansible.builtin.command -a "systemctl is-active apache2"
+```
+
+The ping check should return `pong`, and each service check should return `active`. From your WSL terminal, test the publicly reachable frontend and API using the Elastic IP:
+
+```bash
+curl -I "$(cd ../infra/terraform && terraform output -raw frontend_url)"
+curl "$(cd ../infra/terraform && terraform output -raw api_health_url)"
+```
+
+The frontend should return an HTTP success response, and the API health endpoint should return a response. Open the Terraform `nagios_url` output in a browser and sign in as `nagiosadmin`. A Nagios authentication prompt is expected. If Ansible reports an SSH timeout, confirm `ansible_host` in `inventory.ini` matches Terraform's current `public_ip` output and that your current public IP is allowed by `admin_cidr`.
 
 ## Monitoring
 
@@ -217,6 +242,8 @@ terraform destroy
 ```
 
 Review the plan and confirm the destruction when prompted. This removes the resources managed by this Terraform configuration.
+
+Destroying the deployment also releases its Elastic IP. A later `terraform apply` will allocate a new address, so the URLs will change after a full destroy/recreate cycle. Keeping the same Elastic IP allocated between demonstrations can incur AWS charges.
 
 ## Security notes
 

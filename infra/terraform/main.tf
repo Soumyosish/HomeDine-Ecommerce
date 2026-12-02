@@ -128,7 +128,25 @@ resource "aws_instance" "homedine" {
     delete_on_termination = true
   }
 
+  # Keep a running instance on its current AMI when the latest-image lookup changes.
+  lifecycle {
+    ignore_changes = [ami]
+  }
+
   tags = {
     Name = "homedine-demo-server"
   }
+}
+
+resource "aws_eip" "homedine" {
+  domain = "vpc"
+
+  tags = {
+    Name = "homedine-demo-ip"
+  }
+}
+
+resource "aws_eip_association" "homedine" {
+  allocation_id = aws_eip.homedine.id
+  instance_id   = aws_instance.homedine.id
 }
